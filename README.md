@@ -1,218 +1,57 @@
 # FPL Matchweek Analyst
 
-A Cloudflare Workers + Pages application that analyzes Fantasy Premier League performance by combining official FPL data with AI-powered insights from Meta Llama 3.3.
+Football intelligence prototype that turns Fantasy Premier League matchweek data and optional manager notes into a structured review. The repository contains a working implementation of the workflow components, not a verified live service.
 
-## Overview
+## Product and architecture
 
-This application orchestrates a multi-step workflow that:
-1. Fetches FPL manager data and gameweek statistics
-2. Merges official stats with user notes
-3. Generates structured AI analysis
-4. Persists results for historical review
+- Static HTML/CSS/JavaScript interface submits an analysis and polls its status.
+- Cloudflare Worker orchestrates official FPL data retrieval, KV caching, prompt construction, and Workers AI inference (currently Meta Llama 3.1 70B Instruct).
+- Output is checked against a partial structured schema with a repair helper, then stored in D1 for historical review.
+- The three result sections cover matchweek review, tactical takeaways and transfer suggestions.
 
-## Tech Stack
+The validator is a structural check, not proof that recommendations are correct. Player-name grounding, numerical correctness and stronger schema checks remain evaluation work.
 
-- **Cloudflare Workers** – Backend API and request handling
-- **Cloudflare Workflows** – Multi-step orchestration
-- **Cloudflare Workers AI** – Meta Llama 3.3 for analysis
-- **Cloudflare D1** – SQLite database for persisted analyses
-- **Cloudflare KV** – Caching layer for FPL API responses
-- **Cloudflare Pages** – Frontend hosting (vanilla HTML/CSS/JS)
+## Offline smoke tests
 
-## Repository Structure
-
-```
-FPL Matchweek Analyst/
-├── frontend/              # Static HTML/CSS/JS frontend
-│   ├── index.html
-│   └── app.js
-├── worker/
-│   ├── src/
-│   │   └── index.js      # Worker entry point and API routes
-│   ├── workflows/
-│   │   └── analyze.js    # Workflow orchestration
-│   └── utils/
-│       ├── fpl.js        # FPL API integration
-│       ├── prompt.js     # AI prompt and schema definitions
-│       └── storage.js    # D1 database operations
-├── db/
-│   └── schema.sql        # D1 database schema
-├── wrangler.toml         # Cloudflare configuration
-└── package.json
-```
-
-## Prerequisites
-
-- Node.js 18+
-- Wrangler CLI (`npm install -g wrangler`)
-- Cloudflare account with access to:
-  - Workers & Workers AI
-  - Workflows (beta)
-  - D1 Database (beta)
-  - Workers KV
-
-## Getting Started
-
-### 1. Install Dependencies
+From the repository root, with Node.js 24 (tested):
 
 ```bash
-npm install
+cd "FPL Matchweek Analyst"
+node --test tests/prompt.test.js
 ```
 
-### 2. Configure Cloudflare Resources
+This uses synthetic objects and Node's built-in test runner. No Cloudflare credentials, API requests, AI inference or database access are required.
 
-Login to Cloudflare:
-```bash
-wrangler login
-```
+## Local exploration
 
-Create KV namespace and D1 database:
-```bash
-wrangler kv namespace create FPL_CACHE
-wrangler d1 create fpl_analyses
-```
-
-Update `wrangler.toml` with the generated binding IDs.
-
-### 3. Initialize Database
+The actual application and lockfile are inside `FPL Matchweek Analyst/`; do not install from the repository root. After reviewing the checkout and configuring **separate test resources** rather than existing bindings:
 
 ```bash
-wrangler d1 execute fpl_analyses --file=./FPL\ Matchweek\ Analyst/db/schema.sql
-```
-
-### 4. Develop Locally
-
-```bash
+cd "FPL Matchweek Analyst"
+npm ci
 npm run dev
 ```
 
-This starts the Worker with local bindings and serves the frontend at `http://localhost:8787`.
+The Worker requires D1 (`DB`), KV (`FPL_CACHE`), Workers AI (`AI`) and the workflow (`ANALYZE_WORKFLOW`). Review `wrangler.toml` and `db/schema.sql` before connecting anything. Local development alone does not guarantee that remote AI calls or FPL API requests are disabled. The offline tests above are the safe starting point.
 
-### 5. Deploy to Production
+## Source map
 
-```bash
-npm run deploy
-```
+| Path (inside application folder) | Purpose |
+| --- | --- |
+| `frontend/` | Input, status polling and results |
+| `worker/src/index.js` | API routes |
+| `worker/workflows/analyze.js` | Multi-step analysis |
+| `worker/utils/` | FPL retrieval, prompts, retries and storage |
+| `db/schema.sql` | Analysis records |
 
-## API Reference
+API routes: `POST /analyze` (manager ID, gameweek, optional notes), `GET /gameweek/:id`, `GET /execution/:id`.
 
-### POST /analyze
+## Review checklist
 
-Initiates analysis workflow for a manager's gameweek.
+- [ ] Clean-checkout install and integration test with synthetic inputs and isolated bindings.
+- [ ] Verify authorization, retention and handling of user notes before any public service.
+- [ ] Test data provenance, prompt injection resistance, factual accuracy and failure paths.
+- [ ] Review and remove generated dependency/cache artifacts from tracking in a separate approved change; ignoring them does not remove existing copies or history.
+- [ ] Establish reproducible evaluation and deployment procedures before making availability or performance claims.
 
-**Request:**
-```json
-{
-  "managerId": "string",
-  "gameweek": number,
-  "notes": "string (optional)"
-}
-```
-
-**Response:**
-```json
-{
-  "message": "Workflow accepted",
-  "executionId": "string"
-}
-```
-
-### GET /gameweek/:id
-
-Retrieves stored analysis by composite ID (`{managerId}-{gameweek}`).
-
-**Response:**
-```json
-{
-  "id": "string",
-  "managerId": "string",
-  "gameweek": number,
-  "executionId": "string",
-  "status": "pending|running|completed|failed",
-  "result": {...},
-  "createdAt": "timestamp",
-  "completedAt": "timestamp"
-}
-```
-
-### GET /execution/:id
-
-Retrieves workflow execution status by execution ID.
-
-**Response:**
-```json
-{
-  "id": "string",
-  "managerId": "string",
-  "gameweek": number,
-  "result": {
-    "gameweek_review": {...},
-    "tactical_form_takeaways": [...],
-    "transfer_recommendations": [...]
-  },
-  "createdAt": "timestamp",
-  "updatedAt": "timestamp"
-}
-```
-
-## Environment Bindings
-
-| Binding | Type | Purpose |
-|---------|------|---------|
-| `DB` | D1 Database | Stores analysis records |
-| `FPL_CACHE` | KV Namespace | Caches FPL API responses |
-| `AI` | Workers AI | Meta Llama 3.3 inference |
-| `ANALYZE_WORKFLOW` | Workflow | Orchestration binding |
-
-## Current Status
-
-**Phase 1 Complete** - Core contract and data foundation stabilized.
-
-### Implemented Features
-- ✅ Workflow orchestration with execution tracking
-- ✅ Comprehensive FPL API integration:
-  - Manager data (team, history, picks)
-  - Player statistics and summaries
-  - Fixtures and gameweek data
-  - Enriched picks with player details
-- ✅ AI-powered analysis with Llama 3.3
-- ✅ Schema validation and auto-repair
-- ✅ D1 persistence with execution metadata
-- ✅ Status tracking (pending → running → completed/failed)
-- ✅ Performance metrics (tokens, latency)
-- ✅ Consistent naming (gameweek everywhere)
-- ✅ Frontend polling interface
-
-### Metadata Captured
-Each analysis now tracks:
-- Execution ID and status
-- Start/completion timestamps
-- AI model and token usage
-- Latency metrics
-- Input snapshots for debugging
-- Raw AI output before validation
-- Error messages on failure
-
-## Roadmap
-
-**Phase 2 - Workflow Reliability** ✅ Complete
-- ✅ Add retries with exponential backoff for FPL/AI calls
-- ✅ Implement request timeouts
-- ✅ Add workflow status endpoint (GET /execution/:id)
-- ✅ Improve error classification and handling
-- ✅ Circuit breaker pattern for external APIs
-
-**Phase 3 - Frontend Productization** ✅ Complete
-- ✅ Status-aware polling with execution ID
-- ✅ Structured rendering for analysis blocks
-- ✅ Loading states and retry UX
-- ✅ Professional styling and responsive design
-- ✅ Input validation and error recovery
-
-**Phase 4 - Quality & Operations** (Next)
-
-- [ ] Unit tests for validation and FPL parsing
-- [ ] Integration tests for workflow
-- [ ] CI/CD pipeline
-- [ ] Observability (logging, error monitoring)
-- [ ] Deployment automation
+No live deployment or version-specific adoption metrics are asserted here.
